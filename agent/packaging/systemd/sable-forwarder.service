@@ -1,0 +1,68 @@
+[Unit]
+Description=Sable universal forwarder
+Documentation=https://github.com/sable-oss/sable/blob/main/docs/phase1/07-phase-plan.md
+After=network-online.target
+Wants=network-online.target
+
+# Restart aggressively but not infinitely fast: the forwarder is designed to
+# survive disconnects by spooling, so a restart loop would only add noise. A
+# crash-looping agent is a bug or a corrupt spool, both of which need a human.
+[Service]
+Type=simple
+User=sable-forwarder
+Group=sable-forwarder
+ExecStart=/usr/bin/sable-forwarder run /etc/sable-forwarder/forwarder.toml
+ExecReload=/bin/kill -HUP $MAINPID
+
+Restart=on-failure
+RestartSec=5s
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+# Log to the journal, then to syslog if configured. The agent's own logs are
+# deliberately separate from the logs it forwards: forwarding its own log back
+# into the pipeline creates a feedback loop that is hard to diagnose.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sable-forwarder
+
+# Spool and state must survive a reboot; everything else is read-only.
+StateDirectory=sable-forwarder
+# Spooling is I/O-heavy during an outage; do not let it compete with the
+# workload it is observing.
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
+Nice=10
+
+# --- Hardening -------------------------------------------------------------
+# The forwarder reads logs (often world-readable) and writes its own spool.
+# It never needs to execute anything, so the whole exec family is blocked.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RemoveIPC=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# Read access to the logs it collects, write access to its own state.
+ReadWritePaths=/var/lib/sable-forwarder
+ReadOnlyPaths=/var/log /etc/sable-forwarder
+
+# A forwarder that exhausts host memory becomes the incident it was deployed to
+# observe. The cap is generous relative to the measured ~10 MiB working set.
+MemoryMax=256M
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

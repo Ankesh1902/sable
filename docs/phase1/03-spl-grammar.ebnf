@@ -1,0 +1,366 @@
+(* ============================================================================
+   Sable Search Processing Language — normative grammar
+   File: docs/phase1/03-spl-grammar.ebnf
+   Version: SPL-SABLE 1.0
+   Consumed by: internal/spl (lexer, parser, planner) in Phase 4.
+
+   Conventions:
+     *            = zero or more
+     +            = one or more
+     ?            = optional
+     [a-z]        = character class
+     { ... }      = grouping
+     |            = alternation
+     (* ... *)    = comment
+     "literal"    = terminal string, case-insensitive unless marked %s
+     'literal'    = terminal string, case-sensitive
+     Non-terminals are lower_snake_case.
+   ============================================================================ *)
+
+(* ------------------------------- entry point ----------------------------- *)
+search          = [ search_command ] , pipeline ;
+
+pipeline        = { "|" , command } ;
+
+(* A bare leading term list without the "search" keyword is accepted
+   (Splunk ergonomics): `index=main error` is valid. *)
+search_command  = "search" , { search_term } ;
+
+(* ------------------------------- commands -------------------------------- *)
+command         = search_cmd
+                | rex_cmd
+                | eval_cmd
+                | stats_cmd
+                | timechart_cmd
+                | where_cmd
+                | sort_cmd
+                | head_cmd
+                | tail_cmd
+                | table_cmd
+                | fields_cmd
+                | dedup_cmd
+                | transaction_cmd
+                | rename_cmd
+                | fillnull_cmd
+                | lookup_cmd
+                | inputlookup_cmd
+                | append_cmd
+                | eventstats_cmd
+                | streamstats_cmd
+                | top_cmd
+                | rare_cmd
+                | bin_cmd
+                | bucket_cmd            (* alias of bin *)
+                | convert_cmd
+                | chart_cmd
+                | timewrap_cmd
+                | regex_cmd
+                | set_cmd
+
+search_cmd      = "search" , { search_term }
+                | { search_term }                       (* implicit, only first pipe stage *)
+
+(* ------------------------------ search terms ----------------------------- *)
+search_term     = (* longest-match precedence, in this order: *)
+                  index_ref
+                | sourcetype_ref
+                | source_ref
+                | host_ref
+                | field_comparison
+                | cidr_match
+                | wildcard_term
+                | quoted_term
+                | bare_term
+                | "(" , boolean_expr , ")"
+                | boolean_operator ;
+
+index_ref       = "index" , "=" , index_name ;          (* also plain index_name="main" *)
+sourcetype_ref  = "sourcetype" , "=" , value ;
+source_ref      = "source" , "=" , value ;
+host_ref        = "host" , "=" , value ;
+
+field_comparison = field_name , comparison_op , value ;
+comparison_op   = "=" | "!=" | "<" | "<=" | ">" | ">=" ;
+
+cidr_match      = field_name , { "=" | "!=" } , cidr_value ;
+cidr_value      = ipv4_cidr | ipv6_cidr ;
+
+(* `*` is a multi-char wildcard, `?` single char. Internally translated to
+   an automaton over the term dictionary; leading-wildcard terms use the
+   dictionary range scan path. *)
+wildcard_term   = ( bare_char | "*" | "?" )+ ;
+quoted_term     = '"' , { quoted_char | escape_seq } , '"' ;
+bare_term       = bare_char+ ;
+
+boolean_operator = "AND" | "OR" | "NOT" ;                (* case-insensitive *)
+
+(* Boolean ambiguity follows Splunk: implicit AND between adjacent terms;
+   NOT binds tighter than AND, AND tighter than OR. Parentheses allowed. *)
+boolean_expr    = or_expr ;
+or_expr         = and_expr , { "OR" , and_expr } ;
+and_expr        = not_expr , { [ "AND" ] , not_expr } ;
+not_expr        = [ "NOT" ] , primary ;
+primary         = "(" , boolean_expr , ")"
+                | field_comparison
+                | cidr_match
+                | search_term_atom ;
+search_term_atom = wildcard_term | quoted_term | bare_term ;
+
+(* ---------------------------------- rex ---------------------------------- *)
+(* RE2 syntax only: no backreferences, no lookaround. Named capture groups
+   use (?P<name>...). A group without a name is ignored but counted for
+   backreference-free numbering in error messages. *)
+rex_cmd         = "rex" , [ "field" , "=" , field_name ] , [ "max_match" , "=" , integer ] ,
+                  [ "mode" , "=" , ( "extract" | "replace" ) ] ,
+                  [ "offset_field" , "=" , field_name ] ,
+                  ( quoted_regex
+                  | "(" , quoted_regex , { , quoted_regex } , ")" ) ;   (* unnamed syntax: rex "(?P<a>..)" *)
+
+quoted_regex    = '"' , { regex_char | escape_seq } , '"' ;
+(* Note: in `rex` the quoting is semantic, not tokenizing: the string between
+   the outer double quotes is passed to the RE2 compiler verbatim after
+   backslash unescaping. *)
+
+(* ---------------------------------- eval --------------------------------- *)
+eval_cmd        = "eval" , assignment , { "," , assignment } ;
+assignment      = field_name , "=" , expr ;
+
+expr            = conditional ;
+conditional     = or_e , [ "?" , expr , ":" , conditional ] ;
+or_e            = and_e , { "OR" , and_e } ;
+and_e           = not_e , { "AND" , not_e } ;
+not_e           = [ "NOT" ] , cmp_e ;
+cmp_e           = add_e , [ compare_op , add_e ] ;
+compare_op      = "=" | "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+
+add_e           = mul_e , { ( "+" | "-" ) , mul_e } ;
+mul_e           = unary_e , { ( "*" | "/" | "%" ) , unary_e } ;
+unary_e         = [ "-" | "+" ] , pow_e ;
+pow_e           = primary_e , [ "^" , pow_e ] ;         (* right associative *)
+
+primary_e       = literal
+                | field_ref
+                | function_call
+                | "(" , expr , ")"
+                | "[" , eval_subsearch , "]" ;          (* subsearch in eval *)
+
+field_ref       = field_name ;                          (* bare or single-quoted 'field name' *)
+function_call   = function_name , "(" , [ expr , { "," , expr } ] , ")" ;
+
+eval_subsearch  = "search" , search_command_tail , pipeline ;
+
+literal         = number | string_literal | boolean_literal | "null" ;
+
+string_literal  = quoted_term ;                          (* "..." with escapes *)
+boolean_literal = "true" | "false" ;
+
+(* Functions available in eval/where (Phase 4 implements all; unknown names
+   are a parse-time error so typos fail fast). *)
+function_name   = "abs" | "ceiling" | "floor" | "round" | "sqrt" | "pow" | "exp" | "ln" | "log"
+                | "min" | "max" | "random" | "pi"
+                | "len" | "lower" | "upper" | "ltrim" | "rtrim" | "trim" | "substr" | "replace"
+                | "split" | "mvjoin" | "mvcount" | "mvindex" | "mvappend" | "mvdedup" | "mvsort"
+                | "strftime" | "strptime" | "now" | "relative_time" | "time" | "strcat"
+                | "coalesce" | "if" | "case" | "validate" | "nullif" | "isnull" | "isnotnull"
+                | "typeof" | "tostring" | "tonumber" | "cidrmatch" | "searchmatch"
+                | "md5" | "sha1" | "sha256" | "base64encode" | "base64decode" | "urldecode"
+                | "json_extract" | "json_array_length" | "json_keys"
+                | "tonull" | "sigfig" | "exact" | "printf" ;
+
+(* --------------------------------- stats --------------------------------- *)
+stats_cmd       = "stats" , [ stats_option , { stats_option } ] ,
+                  stats_function , { [ "," ] , stats_function } ,
+                  [ "by" , by_clause ] ;
+stats_option    = "partitions" , "=" , integer
+                | "dedup_splitvalues" , "=" , boolean_literal
+                | "allnum" , "=" , boolean_literal
+                | "delim" , "=" , quoted_term
+                | "prestats" , "=" , boolean_literal ;
+stats_function  = stats_func_name
+                | stats_func_name , "(" , [ stats_args ] , ")"
+                | stats_func_name , "(" , stats_args , ")" , "AS" , field_name ;
+stats_func_name = "count" | "sum" | "avg" | "mean" | "min" | "max"
+                | "dc" | "distinct_count" | "est_dc" | "values" | "list"
+                | "median" | "mode" | "stdev" | "stdevp" | "var" | "varp"
+                | "perc" , integer | "p" , integer
+                | "range" | "sumsq" | "first" | "last" | "earliest" | "latest"
+                | "count_eval" ;
+stats_args      = field_name | expr , { "," , expr } ;
+by_clause       = by_term , { [ "," ] , by_term } ;
+by_term         = field_name | bin_expression ;
+bin_expression  = "bin" , "(" , field_name , [ "," bin_option , { "," , bin_option } ] , ")" ;
+bin_option      = ( "span" | "bins" | "start" | "end" | "aligntime" ) , "=" , value ;
+
+(* --------------------------------- timechart ----------------------------- *)
+timechart_cmd   = "timechart" , [ timechart_option , { timechart_option } ] ,
+                  ( stats_function , { [ "," ] , stats_function } ) ,
+                  [ "by" , by_field , { [ "," ] , by_field } ] ;
+
+timechart_option = "span" , "=" , time_span
+                 | "bins" , "=" , integer
+                 | "fixedrange" , "=" , boolean_literal
+                 | "limit" , "=" , integer
+                 | "cont" , "=" , boolean_literal
+                 | "usenull" , "=" , boolean_literal
+                 | "useother" , "=" , boolean_literal
+                 | "partial" , "=" , boolean_literal
+                 | "nullstr" , "=" , quoted_term ;
+
+by_field        = field_name | bin_expression ;
+time_span       = integer , time_unit ;
+time_unit       = "s" | "sec" | "secs" | "m" | "min" | "mins"
+                | "h" | "hr" | "hrs" | "d" | "day" | "days"
+                | "w" | "week" | "weeks" | "mon" | "month" | "months"
+                | "y" | "year" | "years" | "auto" ;
+
+(* --------------------------------- where --------------------------------- *)
+where_cmd       = "where" , expr ;
+
+(* --------------------------------- other --------------------------------- *)
+sort_cmd        = "sort" , [ sort_option , { sort_option } ] , sort_field , { [ "," ] , sort_field } ;
+sort_option     = "limit" , "=" , integer | "desc" | "num" | "str" | "ip" | "auto" ;
+sort_field      = [ ( "+" | "-" ) ] , field_name ;
+
+head_cmd        = "head" , [ "limit" , "=" , integer ] , [ integer ] ;
+
+tail_cmd        = "tail" , [ integer ] ;
+
+table_cmd       = "table" , field_name , { [ "," ] , field_name } ;
+
+fields_cmd      = ( "fields" | "fieldformat" ) ,
+                  [ ( "+" | "-" ) ] ,
+                  field_spec , { [ "," ] , field_spec } ;
+field_spec      = field_name | wildcard_term ;           (* fields - _* removes internals *)
+
+dedup_cmd       = "dedup" , [ integer ] , field_name , { [ "," ] , field_name } ;
+
+transaction_cmd = "transaction" , field_name , { [ "," ] , field_name } ,
+                  [ transaction_option , { transaction_option } ] ;
+transaction_option = ( "maxspan" | "maxpause" ) , "=" , time_span
+                   | ( "maxevents" | "startswith" | "endswith" | "mvlist" | "keeporphans"
+                     | "keepresults" | "startsWith" ) , "=" , value ;
+
+rename_cmd      = "rename" , rename_pair , { [ "," ] , rename_pair } ;
+rename_pair     = field_name , "AS" , field_name ;
+
+fillnull_cmd    = "fillnull" , [ "value" , "=" , literal ] , [ field_name , { [ "," ] , field_name } ] ;
+
+lookup_cmd      = "lookup" , [ "local" , "=" , boolean_literal ] , lookup_name ,
+                  field_name , { [ "," ] , field_name } ,
+                  [ "OUTPUT" , ( "NEW" )? , field_name , [ "AS" , field_name ] ,
+                    { [ "," ] , field_name , [ "AS" , field_name ] } ] ;
+
+inputlookup_cmd = "inputlookup" , [ "append" , "=" , boolean_literal ] , lookup_name ,
+                  [ "where" , expr ] ;
+
+append_cmd      = "append" , [ "maxtime" , "=" , time_span ] , [ "timeout" , "=" , time_span ] ,
+                  subsearch_pipeline ;
+subsearch_pipeline = "[" , search_command_tail , pipeline , "]" ;
+
+eventstats_cmd  = "eventstats" , [ "window" , "=" , integer ] ,
+                  stats_function , { [ "," ] , stats_function } , [ "by" , by_clause ] ;
+
+streamstats_cmd = "streamstats" , streamstats_option , { streamstats_option } ,
+                  stats_function , { [ "," ] , stats_function } , [ "by" , by_clause ] ;
+streamstats_option = ( "window" | "current" | "after" | "before" | "time_window" ) , "=" , value ;
+
+top_cmd         = "top" , [ "limit" , "=" , integer ] , [ "showcount" , "=" , boolean_literal ] ,
+                  [ "showperc" , "=" , boolean_literal ] , field_name , { [ "," ] , field_name } ;
+
+rare_cmd        = "rare" , [ "limit" , "=" , integer ] , field_name , { [ "," ] , field_name } ;
+
+bin_cmd         = "bin" , bin_expression , [ "AS" , field_name ] , { "," , bin_expression , [ "AS" , field_name ] } ;
+bucket_cmd      = "bucket" , bin_expression , [ "AS" , field_name ] ;   (* legacy alias of bin *)
+
+convert_cmd     = "convert" , convert_function , field_name , { [ "," ] , convert_function , field_name } ;
+convert_function = "dur2sec" | "mstime" | "ctime" | "num" | "rmcomma" | "auto" ;
+
+chart_cmd       = "chart" , [ "over" , field_name ] , [ "by" , by_field , { [ "," ] , by_field } ] ,
+                  ( stats_function , { stats_function } | "count" ) ;
+
+timewrap_cmd    = "timewrap" , ( "span" , "=" , time_span | "w" , integer ) ;
+
+regex_cmd       = "regex" , [ field_name , "=" ] , quoted_regex ;
+
+set_cmd         = "set" , ( "union" | "diff" | "intersect" ) , subsearch_pipeline ;
+
+(* --------------------------------- tokens -------------------------------- *)
+search_command_tail = { search_term } ;      (* used inside subsearches *)
+
+index_name      = bare_char+ ;
+lookup_name     = bare_char+ ;                          (* CSV lookup table name, or path *)
+field_name      = bare_name | "'" , bare_name , "'" ;
+bare_name       = ( letter | "_" ) , { letter | digit | "_" | "." | "-" | ":" | "@" | "%" | "/" } ;
+value           = wildcard_term | quoted_term | cidr_value | bare_term | number ;
+
+number          = [ "-" | "+" ] , ( digit+ , [ "." , digit* ] | "." , digit+ ) , [ exponent ] ;
+exponent        = ( "e" | "E" ) , [ "-" | "+" ] , digit+ ;
+integer         = digit+ ;
+
+ipv4_cidr       = octet , "." , octet , "." , octet , "." , octet , [ "/" , [0-9]+ ] ;
+ipv6_cidr       = ( hex | ":" )+ , [ "/" , [0-9]+ ] ;
+octet           = digit , [ digit , [ digit ] ] ;
+hex             = hex_digit+ ;
+
+bare_char       = letter | digit | "_" | "-" | "." | ":" | "/" | "@" | "%" | "+" | "~" | "#" | "&" ;
+quoted_char     = ? any Unicode scalar except '"' and '\\' ? ;
+regex_char      = ? any Unicode scalar except '"' and '\\' ? ;
+escape_seq      = "\\" , ( '"' | "\\" | "/" | "b" | "f" | "n" | "r" | "t" | "u" , hex_digit , hex_digit , hex_digit , hex_digit ) ;
+
+letter          = "a".."z" | "A".."Z" ;
+digit           = "0".."9" ;
+hex_digit       = digit | "a".."f" | "A".."F" ;
+
+(* ============================================================================
+   Time modifiers — a separate mini-grammar applied to the search itself, not
+   a pipe. Accepted as a trailing filter on the leading search term list:
+
+     index=main earliest=-24h@h latest=now
+     index=main earliest="2025-03-01T00:00:00Z" latest=+1d
+
+   time_modifier   = ( "earliest" | "latest" ) , "=" , time_value ;
+   time_value      = relative_time | absolute_time | "now" | number ;
+   relative_time   = [ "-" | "+" ] , integer , time_unit , [ "@" , time_unit ] ,
+                     { relative_time } ;
+   absolute_time   = '"' , iso8601 , '"' | number ;
+   iso8601         = date , [ "T" , time , [ timezone ] ] ;
+   ============================================================================ *)
+
+(* ---------------------------- semantic constraints ------------------------------ *)
+(* Enforced by the planner, not the grammar; listed here so parser and planner
+   agree on error codes:
+
+   SPL-E001  unknown command
+   SPL-E002  unknown eval/timechart function
+   SPL-E003  arity mismatch in function call
+   SPL-E004  `by` clause missing on a non-aggregate stats function
+   SPL-E005  field referenced after it is dropped (planner-level, warning)
+   SPL-E006  regex failed to compile (RE2), reports offset
+   SPL-E007  index not permitted for role  (403, not a parse error)
+   SPL-E008  time range inverted (earliest > latest)
+   SPL-E009  subsearch depth > 4
+   SPL-E010  unsupported `transaction` option combination
+   SPL-E011  timechart `bins` and `span` both given
+   SPL-E012  eval expression type error (string vs numeric), reported with column
+*)
+
+(* ------------------------------- example corpus ------------------------------ *)
+(*
+  1) index=prod_web sourcetype=access_combined status>=500
+     | stats count AS errs, dc(clientip) AS clients BY host
+     | sort -errs | head 10
+
+  2) index=main earliest=-24h@h
+     | rex field=_raw "(?P<user>[a-z0-9._-]+)@(?P<domain>[a-z0-9.-]+)"
+     | eval is_admin=if(match(user,"^admin"),1,0)
+     | timechart span=5m count BY host limit=10
+
+  3) index=fw action=blocked src_ip=10.0.0.0/8
+     | stats count BY src_ip
+     | where count > 100
+     | sort -count
+
+  4) index=app event_id=*login*
+     | transaction session_id maxspan=30m startswith="login" endswith="logout"
+     | table session_id duration eventcount
+*)

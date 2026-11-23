@@ -1,0 +1,15 @@
+[package]
+name = "fwd-spool"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Crash-safe write-ahead spool for the Sable forwarder"
+
+[dependencies]
+fwd-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

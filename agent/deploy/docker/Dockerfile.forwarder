@@ -1,0 +1,77 @@
+# Multi-stage build for the Sable universal forwarder.
+#
+# The result is a **distroless** image of roughly 10 MiB: a statically linked
+# binary and nothing else. No shell, no package manager, no libc to patch. That
+# is a deliberate security posture for an agent whose job is to read every log
+# on the host: an agent with a shell is a lateral-movement target.
+#
+# Build:
+#   docker build -f deploy/docker/Dockerfile.forwarder -t sable-forwarder:0.1 .
+#
+# Run (config and credentials mounted read-only, spool on a volume):
+#   docker run -d --name sable-forwarder \
+#     -v /etc/sable-forwarder:/etc/sable-forwarder:ro \
+#     -v sable-spool:/var/lib/sable-forwarder \
+#     -v /var/log:/var/log:ro \
+#     sable-forwarder:0.1
+
+# ---- build ---------------------------------------------------------------
+FROM rust:1.82-slim AS builder
+
+# musl gives a fully static binary, which is what makes `FROM scratch` viable
+# and removes glibc-version coupling to the host distribution.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends musl-tools \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add x86_64-unknown-linux-musl
+
+WORKDIR /src
+# Copy manifests first so dependency compilation is cached independently of
+# source edits. Without this, every code change recompiles zstd and tokio.
+COPY agent/Cargo.toml ./agent/
+COPY agent/crates/fwd-core/Cargo.toml ./agent/crates/fwd-core/
+COPY agent/crates/fwd-spool/Cargo.toml ./agent/crates/fwd-spool/
+COPY agent/crates/fwd-inputs/Cargo.toml ./agent/crates/fwd-inputs/
+COPY agent/crates/fwd-transport/Cargo.toml ./agent/crates/fwd-transport/
+COPY agent/crates/fwd-agent/Cargo.toml ./agent/crates/fwd-agent/
+
+# Placeholder sources so `cargo build` can resolve the workspace, then discard
+# the artefacts once real sources arrive.
+RUN for c in fwd-core fwd-spool fwd-inputs fwd-transport; do \
+      mkdir -p agent/crates/$c/src && echo "" > agent/crates/$c/src/lib.rs; \
+    done \
+ && mkdir -p agent/crates/fwd-agent/src && echo "fn main() {}" > agent/crates/fwd-agent/src/main.rs \
+ && cd agent && cargo build --release --target x86_64-unknown-linux-musl -p fwd-agent \
+ && rm -rf /src/agent/crates/*/src
+
+COPY agent/ ./agent/
+RUN cd agent \
+ && touch crates/*/src/*.rs \
+ && cargo build --release --target x86_64-unknown-linux-musl -p fwd-agent \
+ && strip target/x86_64-unknown-linux-musl/release/sable-forwarder
+
+# ---- runtime -------------------------------------------------------------
+FROM scratch
+
+# A scratch image has no /etc/passwd, so the numeric IDs are the contract. They
+# match the `sable-forwarder` account the deb/rpm packages create, which keeps
+# file ownership consistent across install methods.
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /src/agent/target/x86_64-unknown-linux-musl/release/sable-forwarder /usr/bin/sable-forwarder
+
+# Default config location; the operator mounts the real one read-only.
+COPY agent/packaging/etc/forwarder.toml /etc/sable-forwarder/forwarder.toml
+
+WORKDIR /var/lib/sable-forwarder
+USER 3000:3000
+
+# `run` is the default subcommand, but being explicit documents intent and
+# keeps the entrypoint usable for `docker run ... doctor`.
+ENTRYPOINT ["/usr/bin/sable-forwarder"]
+CMD ["run", "/etc/sable-forwarder/forwarder.toml"]
+
+# A forwarder has no listening port, so a TCP health check is impossible by
+# design. `doctor` is the correct probe: it re-validates credentials and spool
+# writability, which is exactly what fails silently in production.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=15s --retries=3 \
+  CMD ["/usr/bin/sable-forwarder", "doctor", "/etc/sable-forwarder/forwarder.toml"]

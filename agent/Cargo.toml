@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/fwd-core",
+    "crates/fwd-spool",
+    "crates/fwd-inputs",
+    "crates/fwd-transport",
+    "crates/fwd-agent",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.82"
+
+[workspace.dependencies]
+fwd-core = { path = "crates/fwd-core" }
+fwd-spool = { path = "crates/fwd-spool" }
+fwd-inputs = { path = "crates/fwd-inputs" }
+fwd-transport = { path = "crates/fwd-transport" }
+
+thiserror = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tokio = { version = "1", features = [
+    "rt-multi-thread", "macros", "time", "fs", "io-util", "net", "sync", "signal",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+regex = "1"
+zstd = "0.13"
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

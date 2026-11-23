@@ -1,0 +1,16 @@
+[package]
+name = "fwd-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Batching, compression and mTLS delivery for the Sable forwarder"
+
+[dependencies]
+fwd-core.workspace = true
+tracing.workspace = true
+zstd.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

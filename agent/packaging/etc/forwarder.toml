@@ -1,0 +1,85 @@
+# Default configuration for the Sable universal forwarder.
+#
+# Installed to /etc/sable-forwarder/forwarder.toml with mode 0640. The bearer
+# token and TLS private key are *not* referenced inline: they live in the files
+# named below, which the package creates with mode 0600 owned by the service
+# account. That way a configuration-management template never contains a secret
+# and the token never appears in the process table.
+#
+# Validate this file before restarting the service:
+#
+#     sable-forwarder doctor /etc/sable-forwarder/forwarder.toml
+#
+# `doctor` checks the endpoint, the four credential files, the spool directory
+# and every input glob, and exits non-zero if anything would prevent collection.
+
+# gRPC endpoint of the Sable ingest gateway.
+server = "ingest.example.com:8443"
+
+# Stable identity assigned at enrollment. Do not copy this value between hosts:
+# the gateway uses it for per-forwarder acknowledgement and revocation.
+forwarder_id = "REPLACE-AT-ENROLLMENT"
+
+spool_dir = "/var/lib/sable-forwarder/spool"
+state_dir = "/var/lib/sable-forwarder/state"
+
+[spool]
+# 64 MiB segments keep fsync cost amortised; 4 GiB of spool holds roughly two
+# days of typical server logs and survives a long gateway outage.
+segment_bytes = 67108864
+max_bytes = 4294967296
+# `throttle` stops reading files when the spool is full. Nothing is lost because
+# the source file is replayable. Use `drop_oldest` only for high-rate syslog
+# where freshness matters more than completeness.
+overflow = "throttle"
+fsync_bytes = 4194304
+
+[transport]
+ca_file = "/etc/sable-forwarder/ca.pem"
+cert_file = "/etc/sable-forwarder/forwarder.pem"
+key_file = "/etc/sable-forwarder/forwarder-key.pem"
+token_file = "/etc/sable-forwarder/token"
+# Must match the name in the gateway's certificate, or verification fails.
+tls_server_name = "ingest.example.com"
+ack_timeout_secs = 30
+batch_events = 5000
+batch_bytes = 1048576
+batch_linger_ms = 1000
+max_inflight_batches = 4
+
+# --- Inputs ----------------------------------------------------------------
+# A glob matching nothing is a configuration warning in `doctor`, never a silent
+# success. Every file must be claimed by exactly one input stanza.
+
+[[input]]
+type = "file"
+path = "/var/log/nginx/*.log"
+sourcetype = "access_combined"
+exclude = ["*.gz", "*.1"]
+
+[[input]]
+type = "file"
+path = "/var/log/syslog"
+sourcetype = "linux_syslog"
+
+# Multi-line: a line matching `pattern` starts a new event; following lines are
+# appended until the next match. Java stack traces are the canonical case.
+# [[input]]
+# type = "file"
+# path = "/var/log/app/*.log"
+# sourcetype = "java_app"
+# [input.multiline]
+# pattern = "^\\d{4}-\\d{2}-\\d{2}"
+# max_lines = 500
+
+# Syslog receivers. Bind to a private interface, not 0.0.0.0, on a host with a
+# public address: udp/514 is a well-known amplification and spoofing target.
+# [[input]]
+# type = "syslog_tcp"
+# bind = "10.0.0.5:514"
+# sourcetype = "syslog"
+#
+# [[input]]
+# type = "syslog_udp"
+# bind = "10.0.0.5:514"
+# sourcetype = "syslog"

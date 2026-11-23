@@ -1,0 +1,35 @@
+# Build output.
+# Binaries are built to bin/ or /tmp by the docs, but a stray `go build` in the
+# repository root leaves one here; committing a 21MB indexer would bloat every
+# clone for no benefit.
+/sable-indexer
+/sable-gateway
+/sable-search-head
+/sable-forwarder
+/bin/
+/dist/
+
+# Rust forwarder build output.
+agent/target/
+
+# Runtime data: buckets, journals, hot directories, the workspace file.
+/data/
+*.hot/
+workspace.json
+
+# Test reports are regenerated; the source of truth is the test command.
+test-results/
+
+# OS and editor noise.
+.DS_Store
+*.swp
+*~
+.idea/
+.vscode/
+
+# Local environment files. Never commit real credentials; the documented
+# variables (SABLE_FORWARDER_TOKEN, etc.) belong in the deploying environment.
+.env
+.env.*
+*.pem
+*.key

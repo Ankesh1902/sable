@@ -1,0 +1,5 @@
+[toolchain]
+# CI pins an exact version (.github/workflows/agent.yml); local builds track stable
+# so a developer is never forced into a download just to compile.
+channel = "stable"
+components = ["rustfmt", "clippy"]
