@@ -1,6 +1,6 @@
 module github.com/sable-oss/sable
 
-go 1.22
+go 1.26.0
 
 // Two external dependencies, both deliberate and both isolated behind small
 // interfaces so the on-disk format does not leak them:
@@ -10,11 +10,11 @@ go 1.22
 //     hand would mean maintaining normalization tables, and a subtly wrong
 //     NFKC would silently make postings disagree with queries.
 require (
-	github.com/klauspost/compress v1.17.9
-	golang.org/x/text v0.16.0
+	github.com/klauspost/compress v1.20.2
 	// etcd holds bucket leases and node liveness only; PostgreSQL remains the
 	// durable catalog (ADR 0003). Imported solely by internal/cluster/etcd.
 	go.etcd.io/etcd/client/v3 v3.5.15
+	golang.org/x/text v0.41.0
 )
 
 require (
@@ -27,11 +27,10 @@ require (
 	go.uber.org/atomic v1.7.0 // indirect
 	go.uber.org/multierr v1.6.0 // indirect
 	go.uber.org/zap v1.17.0 // indirect
-	golang.org/x/net v0.23.0 // indirect
-	golang.org/x/sys v0.18.0 // indirect
-	google.golang.org/genproto v0.0.0-20230822172742-b8732ec3820d // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20230822172742-b8732ec3820d // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20230822172742-b8732ec3820d // indirect
-	google.golang.org/grpc v1.59.0 // indirect
-	google.golang.org/protobuf v1.33.0 // indirect
+	golang.org/x/net v0.58.0 // indirect
+	golang.org/x/sys v0.47.0 // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20260526163538-3dc84a4a5aaa // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa // indirect
+	google.golang.org/grpc v1.83.2 // indirect
+	google.golang.org/protobuf v1.36.11 // indirect
 )
